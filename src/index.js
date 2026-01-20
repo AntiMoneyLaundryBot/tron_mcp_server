@@ -17,6 +17,7 @@ import { TronScanAPI } from './tronscan.js';
 import { PriceTracker } from './price-tracker.js';
 import { NetworkMonitor } from './network-monitor.js';
 import { EnergyEstimator } from './energy-estimator.js';
+import { RateLimiter } from './rate-limiter.js';
 
 import { MarketModule } from './modules/market/index.js';
 import { AccountModule } from './modules/account/index.js';
@@ -53,14 +54,35 @@ class TronMcpServer {
       
       this.tronScanAPI = new TronScanAPI();
       console.error('[TRON-MCP] TronScan API initialized');
-      
+
+      // Initialize rate limiters for external APIs
+      this.trongridRateLimiter = new RateLimiter(
+        'TronGrid',
+        parseInt(process.env.TRONGRID_API_RATE_LIMIT) || 3
+      );
+      this.tronscanRateLimiter = new RateLimiter(
+        'TronScan',
+        parseInt(process.env.TRONSCAN_API_RATE_LIMIT) || 3
+      );
+      console.error('[TRON-MCP] Rate limiters initialized');
+
+      // Pass rate limiter to TronScan API
+      this.tronScanAPI.setRateLimiter(this.tronscanRateLimiter);
+
       this.priceTracker = new PriceTracker();
       
       this.marketModule = new MarketModule(this.priceTracker);
       
       this.accountModule = new AccountModule(this.tronWeb, this.trongridApiCall.bind(this), this.tronscanApiCall.bind(this), this.executeWithFallback.bind(this));
       
-      this.blockchainModule = new BlockchainModule(this.tronWeb, this.trongridApiCall.bind(this), this.tronscanApiCall.bind(this), this.tronScanAPI);
+      this.blockchainModule = new BlockchainModule(
+        this.tronWeb,
+        this.trongridApiCall.bind(this),
+        this.tronscanApiCall.bind(this),
+        this.tronScanAPI,
+        this.trongridRateLimiter,
+        this.tronscanRateLimiter
+      );
       console.error('[TRON-MCP] Blockchain module initialized');
       console.error('[TRON-MCP] Account module initialized');
       console.error('[TRON-MCP] Market module initialized');
@@ -180,6 +202,62 @@ class TronMcpServer {
               },
             },
             required: ['txHash'],
+          },
+        },
+        {
+          name: 'get_transactions_by_address',
+          description: 'Get transactions for a TRON address with optional filtering for incoming/outgoing',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              address: {
+                type: 'string',
+                description: 'TRON address to query transactions for',
+              },
+              direction: {
+                type: 'string',
+                description: 'Filter direction: "incoming", "outgoing", or "all" (default: "all")',
+              },
+              limit: {
+                type: 'number',
+                description: 'Maximum number of transactions to return (default: 20, max: 50)',
+              },
+              start: {
+                type: 'number',
+                description: 'Pagination offset (default: 0)',
+              },
+            },
+            required: ['address'],
+          },
+        },
+        {
+          name: 'get_trc20_transfers_by_address',
+          description: 'Get TRC20 token transfers for a TRON address with optional contract and direction filtering',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              address: {
+                type: 'string',
+                description: 'TRON address to query TRC20 transfers for',
+              },
+              contract_address: {
+                type: 'string',
+                description: 'TRC20 contract address to filter (e.g., USDT: TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t)',
+              },
+              direction: {
+                type: 'string',
+                description: 'Filter direction: "incoming", "outgoing", or "all" (default: "all")',
+              },
+              limit: {
+                type: 'number',
+                description: 'Maximum number of transfers to return (default: 20, max: 50)',
+              },
+              start: {
+                type: 'number',
+                description: 'Pagination offset (default: 0)',
+              },
+            },
+            required: ['address'],
           },
         },
         {
@@ -630,6 +708,10 @@ class TronMcpServer {
             return await this.accountModule.sendTrx(args);
           case 'get_transaction':
             return await this.blockchainModule.getTransaction(args);
+          case 'get_transactions_by_address':
+            return await this.blockchainModule.getTransactionsByAddress(args);
+          case 'get_trc20_transfers_by_address':
+            return await this.blockchainModule.getTRC20TransfersByAddress(args);
           case 'get_block':
             return await this.blockchainModule.getBlock(args);
           case 'get_current_block_number':
@@ -1869,76 +1951,91 @@ class TronMcpServer {
     }
   }
 
+  // Check if TronScan should be the primary API
+  isTronScanPrimary() {
+    const primaryApi = (process.env.PRIMARY_API || 'TRONGRID').toUpperCase();
+    return primaryApi === 'TRONSCAN';
+  }
+
   // Helper function for multi-source API calls with automatic fallback
   async executeWithFallback(operation, operationName) {
     const sources = [];
-    
+    const useTronScanFirst = this.isTronScanPrimary();
+
+    // Determine primary and fallback based on PRIMARY_API setting
+    const primaryOp = useTronScanFirst ? operation.tronscan : operation.trongrid;
+    const fallbackOp = useTronScanFirst ? operation.trongrid : operation.tronscan;
+    const primaryName = useTronScanFirst ? 'TronScan' : 'TronGrid';
+    const fallbackName = useTronScanFirst ? 'TronGrid' : 'TronScan';
+    const primarySource = useTronScanFirst ? 'tronscan_api' : 'trongrid_api';
+    const fallbackSource = useTronScanFirst ? 'trongrid_api' : 'tronscan_api';
+
     try {
       // Check node availability first for smart source selection
       const nodeAvailable = await this.checkNodeAvailability();
-      
+
       // If node is known to be unavailable, skip it entirely
       if (!nodeAvailable) {
-        console.error(`[TRON-MCP] Skipping local node for ${operationName}, going directly to TronGrid`);
-        
-        // Go directly to TronGrid
-        if (operation.trongrid) {
+        console.error(`[TRON-MCP] Skipping local node for ${operationName}, going directly to ${primaryName}`);
+
+        // Go directly to primary API
+        if (primaryOp) {
           try {
-            const result = await operation.trongrid();
-            return { ...result, source: 'trongrid_api' };
-          } catch (trongridError) {
-            sources.push(`TronGrid: ${trongridError.message}`);
-            console.error(`TronGrid failed for ${operationName}, trying TronScan API:`, trongridError.message);
+            const result = await primaryOp();
+            return { ...result, source: primarySource };
+          } catch (primaryError) {
+            sources.push(`${primaryName}: ${primaryError.message}`);
+            console.error(`${primaryName} failed for ${operationName}, trying ${fallbackName} API:`, primaryError.message);
           }
         }
-        
-        // Try TronScan as fallback
-        if (operation.tronscan) {
+
+        // Try fallback API
+        if (fallbackOp) {
           try {
-            const result = await operation.tronscan();
-            return { ...result, source: 'tronscan_api' };
-          } catch (tronscanError) {
-            sources.push(`TronScan: ${tronscanError.message}`);
+            const result = await fallbackOp();
+            return { ...result, source: fallbackSource };
+          } catch (fallbackError) {
+            sources.push(`${fallbackName}: ${fallbackError.message}`);
             throw new Error(`All API sources failed for ${operationName}: ${sources.join(', ')}`);
           }
         }
-        
+
         throw new Error(`No fallback sources available for ${operationName}`);
       }
-      
+
       // Try local TronWeb node first (if available)
       try {
         const result = await operation.tronweb();
         return { ...result, source: 'tronweb_node' };
       } catch (nodeError) {
         sources.push(`TronWeb: ${nodeError.message}`);
-        console.error(`TronWeb failed for ${operationName}, trying TronGrid API:`, nodeError.message);
-        
+        console.error(`TronWeb failed for ${operationName}, trying ${primaryName} API:`, nodeError.message);
+
         // Mark node as unavailable after failure
         this.nodeAvailable = false;
-        
-        // Try TronGrid API
-        if (operation.trongrid) {
+
+        // Try primary API
+        if (primaryOp) {
           try {
-            const result = await operation.trongrid();
-            return { ...result, source: 'trongrid_api' };
-          } catch (trongridError) {
-            sources.push(`TronGrid: ${trongridError.message}`);
-            console.error(`TronGrid failed for ${operationName}, trying TronScan API:`, trongridError.message);
+            const result = await primaryOp();
+            return { ...result, source: primarySource };
+          } catch (primaryError) {
+            sources.push(`${primaryName}: ${primaryError.message}`);
+            console.error(`${primaryName} failed for ${operationName}, trying ${fallbackName} API:`, primaryError.message);
           }
         }
-        
-        // Try TronScan API as last resort
-        if (operation.tronscan) {
+
+        // Try fallback API as last resort
+        if (fallbackOp) {
           try {
-            const result = await operation.tronscan();
-            return { ...result, source: 'tronscan_api' };
-          } catch (tronscanError) {
-            sources.push(`TronScan: ${tronscanError.message}`);
+            const result = await fallbackOp();
+            return { ...result, source: fallbackSource };
+          } catch (fallbackError) {
+            sources.push(`${fallbackName}: ${fallbackError.message}`);
             throw new Error(`All sources failed for ${operationName}: ${sources.join(', ')}`);
           }
         }
-        
+
         throw nodeError;
       }
     } catch (error) {
@@ -1951,35 +2048,53 @@ class TronMcpServer {
 
   async trongridApiCall({ endpoint, method = 'POST', data = {} }) {
     try {
-      const tronGridUrl = process.env.FULL_NODE_URL || 'https://api.trongrid.io';
-      const url = `${tronGridUrl}${endpoint}`;
-      
+      // Use dedicated TRONGRID_API_URL for /v1/ endpoints (self-hosted nodes don't support /v1/)
+      // Use FULL_NODE_URL for other endpoints like /wallet/* which work with self-hosted nodes
+      const isV1Endpoint = endpoint.startsWith('/v1/');
+      const baseUrl = isV1Endpoint
+        ? (process.env.TRONGRID_API_URL || 'https://api.trongrid.io')
+        : (process.env.FULL_NODE_URL || 'https://api.trongrid.io');
+      const url = `${baseUrl}${endpoint}`;
+
+      // Only apply rate limiting for external TronGrid API, not for local nodes
+      const isExternalApi = baseUrl.includes('trongrid.io') || baseUrl.includes('tronstack.io');
+      if (isExternalApi) {
+        await this.trongridRateLimiter.throttle();
+      }
+
       const headers = {
         'Content-Type': 'application/json',
       };
-      
+
       // Add API key if available
       if (process.env.TRONGRID_API_KEY) {
         headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY;
       }
-      
+
       const options = {
         method: method.toUpperCase(),
         headers,
       };
-      
+
       if (method.toUpperCase() === 'POST') {
         options.body = JSON.stringify(data);
       }
-      
+
       const response = await fetch(url, options);
-      
+
+      // Handle 429 rate limiting response
+      if (response.status === 429 && isExternalApi) {
+        const body = await response.text();
+        this.trongridRateLimiter.handle429(response, body);
+        // handle429 throws, so this line is never reached
+      }
+
       if (!response.ok) {
         throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
       }
-      
+
       const result = await response.json();
-      
+
       return {
         content: [
           {
@@ -2007,25 +2122,40 @@ class TronMcpServer {
     try {
       const tronscanUrl = 'https://apilist.tronscanapi.com';
       const url = new URL(`${tronscanUrl}${endpoint}`);
-      
+
       // Add query parameters
       Object.keys(params).forEach(key => {
         url.searchParams.append(key, params[key]);
       });
-      
+
+      // Apply rate limiting for TronScan API
+      await this.tronscanRateLimiter.throttle();
+
+      const headers = {
+        'Content-Type': 'application/json',
+      };
+      if (process.env.TRONSCAN_API_KEY) {
+        headers['TRON-PRO-API-KEY'] = process.env.TRONSCAN_API_KEY;
+      }
+
       const response = await fetch(url.toString(), {
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers,
       });
-      
+
+      // Handle 429 rate limiting response
+      if (response.status === 429) {
+        const body = await response.text();
+        this.tronscanRateLimiter.handle429(response, body);
+        // handle429 throws, so this line is never reached
+      }
+
       if (!response.ok) {
         throw new Error(`TronScan API error: ${response.status} ${response.statusText}`);
       }
-      
+
       const result = await response.json();
-      
+
       return {
         content: [
           {

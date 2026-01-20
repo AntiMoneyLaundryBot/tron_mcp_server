@@ -10,9 +10,20 @@ export class TronScanAPI {
   constructor() {
     this.baseURL = 'https://apilist.tronscanapi.com/api';
     this.cacheDir = path.join(__dirname, '..', 'cache');
+    // Support both new TRONSCAN_API_KEY and legacy API_KEYS
+    this.apiKey = process.env.TRONSCAN_API_KEY || null;
     this.apiKeys = process.env.API_KEYS ? process.env.API_KEYS.split(',') : [];
     this.currentKeyIndex = 0;
+    this.rateLimiter = null; // Will be set via setRateLimiter()
     this.ensureCacheDir();
+  }
+
+  /**
+   * Set the rate limiter instance
+   * @param {RateLimiter} rateLimiter - RateLimiter instance for TronScan
+   */
+  setRateLimiter(rateLimiter) {
+    this.rateLimiter = rateLimiter;
   }
 
   async ensureCacheDir() {
@@ -24,6 +35,8 @@ export class TronScanAPI {
   }
 
   getApiKey() {
+    // Prefer single TRONSCAN_API_KEY over legacy API_KEYS rotation
+    if (this.apiKey) return this.apiKey;
     if (this.apiKeys.length === 0) return null;
     const key = this.apiKeys[this.currentKeyIndex];
     this.currentKeyIndex = (this.currentKeyIndex + 1) % this.apiKeys.length;
@@ -32,15 +45,35 @@ export class TronScanAPI {
 
   async makeRequest(endpoint, params = {}) {
     try {
+      // Apply rate limiting if configured
+      if (this.rateLimiter) {
+        await this.rateLimiter.throttle();
+      }
+
       const apiKey = this.getApiKey();
       const headers = apiKey ? { 'TRON-PRO-API-KEY': apiKey } : {};
-      
+
       const response = await axios.get(`${this.baseURL}${endpoint}`, {
         params,
         headers,
         timeout: 10000,
+        validateStatus: (status) => status < 500, // Don't throw on 4xx errors
       });
-      
+
+      // Handle 429 rate limiting response
+      if (response.status === 429 && this.rateLimiter) {
+        this.rateLimiter.handle429(
+          { headers: { get: (name) => response.headers[name.toLowerCase()] } },
+          response.data
+        );
+        // handle429 throws, so this line is never reached
+      }
+
+      // Handle other non-2xx responses
+      if (response.status >= 400) {
+        throw new Error(`TronScan API error: ${response.status} ${response.statusText}`);
+      }
+
       return response.data;
     } catch (error) {
       console.error(`TronScan API error for ${endpoint}:`, error.message);

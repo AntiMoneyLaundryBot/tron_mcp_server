@@ -21,22 +21,28 @@ A Model Context Protocol (MCP) server that provides seamless integration with th
 
 ### 🔄 Smart Fallback System
 
-The MCP server now features an intelligent fallback system that automatically switches between data sources:
+The MCP server features an intelligent fallback system that automatically switches between data sources:
 
 1. **Primary**: Local TRON node (fastest, most reliable)
-2. **Fallback 1**: TronGrid API (official TRON Foundation API)
-3. **Fallback 2**: TronScan API (community explorer API)
+2. **Secondary**: Primary API (configurable via `PRIMARY_API` - default: TronGrid)
+3. **Tertiary**: Fallback API (the other API not set as primary)
+
+**Configurable API Priority:**
+Set `PRIMARY_API=TRONGRID` (default) or `PRIMARY_API=TRONSCAN` to control which external API is tried first when the local node is unavailable.
 
 **Benefits:**
 - ✅ Works without local TRON node installation
-- ✅ Automatic failover for maximum uptime  
+- ✅ Automatic failover for maximum uptime
 - ✅ Smart source selection based on availability
 - ✅ Performance optimization with availability caching
+- ✅ Configurable API priority for your use case
 
 **Supported Functions with Fallback:**
 - `get_balance` - TRX balance checking
 - `get_account_resources` - Energy/bandwidth resources
 - `get_transaction` - Transaction details
+- `get_transactions_by_address` - Transaction history for an address
+- `get_trc20_transfers_by_address` - TRC20 token transfer history
 - `get_block` - Block information
 - `get_current_block_number` - Latest block number
 - `get_chain_parameters` - Network parameters
@@ -119,15 +125,25 @@ NETWORK=mainnet
 
 # TRON Node URLs
 FULL_NODE_URL=https://api.trongrid.io
+TRONGRID_API_URL=https://api.trongrid.io
 SOLIDITY_NODE_URL=https://api.trongrid.io
 EVENT_SERVER_URL=https://api.trongrid.io
 
-# Optional: TronGrid API Key
-TRONGRID_API_KEY=your-api-key-here
+# API Keys (recommended for higher rate limits)
+TRONGRID_API_KEY=your-trongrid-api-key
+TRONSCAN_API_KEY=your-tronscan-api-key
+
+# Primary API for data fetching (TRONGRID or TRONSCAN)
+# Determines which API is tried first when local node is unavailable
+PRIMARY_API=TRONGRID
 
 # Optional: Private Key (for sending transactions)
 # WARNING: Keep this secure!
 PRIVATE_KEY=your-private-key-here
+
+# Optional: Caching
+ENABLE_CACHE=true
+CACHE_TTL=300
 ```
 
 ### Using Custom Nodes
@@ -157,7 +173,7 @@ The setup script already configured everything. Just restart Claude and try:
 #### Claude Desktop
 Edit your configuration file at:
 - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Linux**: `~/.config/Claude/claude_desktop_config.json`  
+- **Linux**: `~/.config/Claude/claude_desktop_config.json`
 - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
@@ -168,7 +184,11 @@ Edit your configuration file at:
       "args": ["/absolute/path/to/tron_mcp_server/src/index.js"],
       "env": {
         "NETWORK": "mainnet",
-        "TRONGRID_API_KEY": "your-api-key"
+        "FULL_NODE_URL": "https://api.trongrid.io",
+        "TRONGRID_API_URL": "https://api.trongrid.io",
+        "TRONGRID_API_KEY": "your-trongrid-api-key",
+        "TRONSCAN_API_KEY": "your-tronscan-api-key",
+        "PRIMARY_API": "TRONGRID"
       }
     }
   }
@@ -187,7 +207,13 @@ Add to your Cursor settings.json:
   "mcp.servers": {
     "tron": {
       "command": "node",
-      "args": ["/absolute/path/to/tron_mcp_server/src/index.js"]
+      "args": ["/absolute/path/to/tron_mcp_server/src/index.js"],
+      "env": {
+        "NETWORK": "mainnet",
+        "TRONGRID_API_KEY": "your-trongrid-api-key",
+        "TRONSCAN_API_KEY": "your-tronscan-api-key",
+        "PRIMARY_API": "TRONGRID"
+      }
     }
   }
 }
@@ -240,6 +266,29 @@ Get transaction details
 ```javascript
 {
   "txId": "TRANSACTION_ID"
+}
+```
+
+#### `get_transactions_by_address`
+Get transaction history for a TRON address with optional filtering
+```javascript
+{
+  "address": "TRX_ADDRESS_HERE",
+  "direction": "all",      // "incoming", "outgoing", or "all" (default)
+  "limit": 20,             // max 50
+  "start": 0               // pagination offset
+}
+```
+
+#### `get_trc20_transfers_by_address`
+Get TRC20 token transfers for an address with optional contract filtering
+```javascript
+{
+  "address": "TRX_ADDRESS_HERE",
+  "contract_address": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", // optional, e.g., USDT
+  "direction": "all",      // "incoming", "outgoing", or "all" (default)
+  "limit": 20,             // max 50
+  "start": 0               // pagination offset
 }
 ```
 
@@ -378,13 +427,78 @@ Account activity retrieved from TronScan:
 - Contract interactions: 12
 ```
 
+### Example 7: Get Transaction History
+```
+User: Show me the last 10 incoming transactions for TXxx...
+Claude: I'll fetch the incoming transactions for that address.
+
+[Claude uses get_transactions_by_address with direction "incoming"]
+
+Found 10 incoming transactions:
+1. 1,000 TRX from TYxx... (block 78855598)
+2. 500 TRX from TZxx... (block 78855432)
+...
+```
+
+### Example 8: Get USDT Transfers
+```
+User: Show me USDT transfers for address TXxx...
+Claude: I'll fetch the USDT transfer history for that address.
+
+[Claude uses get_trc20_transfers_by_address with USDT contract]
+
+Found 5 USDT transfers:
+1. Received 100 USDT from TYxx...
+2. Sent 50 USDT to TZxx...
+...
+```
+
 ## 🔧 Advanced Configuration
+
+### API Priority Configuration
+Control which external API is used as the primary source when local node is unavailable:
+```env
+# Use TronGrid as primary (default)
+PRIMARY_API=TRONGRID
+
+# Or use TronScan as primary
+PRIMARY_API=TRONSCAN
+```
+
+This affects all functions with fallback support. The other API becomes the fallback.
+
+### API Rate Limiting
+The server implements automatic rate limiting to prevent 429 errors from external APIs:
+
+```env
+# Maximum API calls per second (default: 3)
+TRONGRID_API_RATE_LIMIT=3
+TRONSCAN_API_RATE_LIMIT=3
+```
+
+**How it works:**
+- **Proactive throttling**: Delays requests if rate limit would be exceeded
+- **Reactive cooldown**: After receiving a 429 error, blocks all calls for 30 seconds (or as specified by the API)
+- **Scope**: Only applies to external APIs (TronGrid, TronScan), not local TRON nodes
+
+**Benefits:**
+- ✅ Prevents hitting API rate limits
+- ✅ Automatic recovery from 429 errors
+- ✅ Configurable per-API limits
+- ✅ No impact on local node operations
 
 ### Multiple API Keys
 For load balancing across multiple TronGrid API keys:
 ```env
 TRONGRID_API_KEY=key1,key2,key3
 ```
+
+### TronScan API Key
+Recommended to avoid 429 rate limit errors:
+```env
+TRONSCAN_API_KEY=your-tronscan-api-key
+```
+Get your free API key at: https://tronscan.org/ (Account → API Keys)
 
 ### Caching
 Enable caching for better performance:

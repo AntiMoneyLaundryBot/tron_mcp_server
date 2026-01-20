@@ -10,7 +10,8 @@
     "dev": "node --watch src/index.js",
     "dev:enhanced": "node --watch src/index-enhanced.js",
     "install-claude": "node scripts/install-claude.js",
-    "test-server": "timeout 3 node src/index.js || echo 'Server test completed'"
+    "test-server": "timeout 3 node src/index.js || echo 'Server test completed'",
+    "test": "node --test 'test/**/*.test.js'"
   },
   "keywords": [
     "mcp",
