@@ -11,7 +11,7 @@ MCP server for TRON blockchain operations. Provides tools for balance checks, tr
 - ESM modules (`"type": "module"` in package.json)
 - Main entry: `src/index.js`
 - Modular structure: `src/modules/account/`, `src/modules/blockchain/`, `src/modules/market/`
-- Multi-source fallback: TronWeb node → TronGrid API → TronScan API
+- Multi-source fallback: TronWeb node → Primary API → Fallback API (configurable via `PRIMARY_API`)
 
 ## Key Contracts
 - USDT: `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` (6 decimals)
@@ -28,6 +28,7 @@ MCP server for TRON blockchain operations. Provides tools for balance checks, tr
 - `TRONGRID_API_URL` - TronGrid API URL for `/v1/*` endpoints (must be TronGrid, self-hosted nodes don't support `/v1/`)
 - `TRONGRID_API_KEY` - recommended for higher rate limits
 - `TRONSCAN_API_KEY` - recommended for TronScan fallback (avoids 429 errors)
+- `PRIMARY_API` - which API to try first: `TRONGRID` or `TRONSCAN` (default: `TRONGRID`)
 - `PRIVATE_KEY` - only needed for sending transactions
 - `NETWORK` - mainnet/shasta/nile (default: mainnet)
 

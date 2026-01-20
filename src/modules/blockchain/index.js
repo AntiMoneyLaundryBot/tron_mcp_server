@@ -34,6 +34,15 @@ export class BlockchainModule {
   }
 
   /**
+   * Check if TronScan should be the primary API
+   * @returns {boolean} True if PRIMARY_API is set to TRONSCAN
+   */
+  isTronScanPrimary() {
+    const primaryApi = (process.env.PRIMARY_API || 'TRONGRID').toUpperCase();
+    return primaryApi === 'TRONSCAN';
+  }
+
+  /**
    * Get transaction details by hash
    */
   async getTransaction({ txHash }) {
@@ -139,12 +148,22 @@ export class BlockchainModule {
       const safeLimit = Math.min(Math.max(1, limit || 20), 50);
       const safeStart = Math.max(0, start || 0);
 
-      // Try TronGrid first, then fallback to TronScan
+      // Determine primary and fallback APIs based on PRIMARY_API setting
+      const useTronScanFirst = this.isTronScanPrimary();
+      const primaryFetch = useTronScanFirst
+        ? () => this.getTransactionsByAddressFromTronScan({ address, direction, limit: safeLimit, start: safeStart })
+        : () => this.getTransactionsByAddressFromTronGrid({ address, direction, limit: safeLimit, start: safeStart });
+      const fallbackFetch = useTronScanFirst
+        ? () => this.getTransactionsByAddressFromTronGrid({ address, direction, limit: safeLimit, start: safeStart })
+        : () => this.getTransactionsByAddressFromTronScan({ address, direction, limit: safeLimit, start: safeStart });
+      const primaryName = useTronScanFirst ? 'TronScan' : 'TronGrid';
+      const fallbackName = useTronScanFirst ? 'TronGrid' : 'TronScan';
+
       try {
-        return await this.getTransactionsByAddressFromTronGrid({ address, direction, limit: safeLimit, start: safeStart });
-      } catch (trongridError) {
-        console.error('TronGrid failed, trying TronScan API:', trongridError.message);
-        return await this.getTransactionsByAddressFromTronScan({ address, direction, limit: safeLimit, start: safeStart });
+        return await primaryFetch();
+      } catch (primaryError) {
+        console.error(`${primaryName} failed, trying ${fallbackName} API:`, primaryError.message);
+        return await fallbackFetch();
       }
     } catch (error) {
       throw new McpError(
@@ -367,12 +386,22 @@ export class BlockchainModule {
       const safeLimit = Math.min(Math.max(1, limit || 20), 50);
       const safeStart = Math.max(0, start || 0);
 
-      // Try TronGrid first, then fallback to TronScan
+      // Determine primary and fallback APIs based on PRIMARY_API setting
+      const useTronScanFirst = this.isTronScanPrimary();
+      const primaryFetch = useTronScanFirst
+        ? () => this.getTRC20TransfersFromTronScan({ address, contract_address, direction, limit: safeLimit, start: safeStart })
+        : () => this.getTRC20TransfersFromTronGrid({ address, contract_address, direction, limit: safeLimit, start: safeStart });
+      const fallbackFetch = useTronScanFirst
+        ? () => this.getTRC20TransfersFromTronGrid({ address, contract_address, direction, limit: safeLimit, start: safeStart })
+        : () => this.getTRC20TransfersFromTronScan({ address, contract_address, direction, limit: safeLimit, start: safeStart });
+      const primaryName = useTronScanFirst ? 'TronScan' : 'TronGrid';
+      const fallbackName = useTronScanFirst ? 'TronGrid' : 'TronScan';
+
       try {
-        return await this.getTRC20TransfersFromTronGrid({ address, contract_address, direction, limit: safeLimit, start: safeStart });
-      } catch (trongridError) {
-        console.error('TronGrid failed for TRC20 transfers, trying TronScan API:', trongridError.message);
-        return await this.getTRC20TransfersFromTronScan({ address, contract_address, direction, limit: safeLimit, start: safeStart });
+        return await primaryFetch();
+      } catch (primaryError) {
+        console.error(`${primaryName} failed for TRC20 transfers, trying ${fallbackName} API:`, primaryError.message);
+        return await fallbackFetch();
       }
     } catch (error) {
       throw new McpError(

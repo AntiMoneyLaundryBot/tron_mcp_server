@@ -1929,76 +1929,91 @@ class TronMcpServer {
     }
   }
 
+  // Check if TronScan should be the primary API
+  isTronScanPrimary() {
+    const primaryApi = (process.env.PRIMARY_API || 'TRONGRID').toUpperCase();
+    return primaryApi === 'TRONSCAN';
+  }
+
   // Helper function for multi-source API calls with automatic fallback
   async executeWithFallback(operation, operationName) {
     const sources = [];
-    
+    const useTronScanFirst = this.isTronScanPrimary();
+
+    // Determine primary and fallback based on PRIMARY_API setting
+    const primaryOp = useTronScanFirst ? operation.tronscan : operation.trongrid;
+    const fallbackOp = useTronScanFirst ? operation.trongrid : operation.tronscan;
+    const primaryName = useTronScanFirst ? 'TronScan' : 'TronGrid';
+    const fallbackName = useTronScanFirst ? 'TronGrid' : 'TronScan';
+    const primarySource = useTronScanFirst ? 'tronscan_api' : 'trongrid_api';
+    const fallbackSource = useTronScanFirst ? 'trongrid_api' : 'tronscan_api';
+
     try {
       // Check node availability first for smart source selection
       const nodeAvailable = await this.checkNodeAvailability();
-      
+
       // If node is known to be unavailable, skip it entirely
       if (!nodeAvailable) {
-        console.error(`[TRON-MCP] Skipping local node for ${operationName}, going directly to TronGrid`);
-        
-        // Go directly to TronGrid
-        if (operation.trongrid) {
+        console.error(`[TRON-MCP] Skipping local node for ${operationName}, going directly to ${primaryName}`);
+
+        // Go directly to primary API
+        if (primaryOp) {
           try {
-            const result = await operation.trongrid();
-            return { ...result, source: 'trongrid_api' };
-          } catch (trongridError) {
-            sources.push(`TronGrid: ${trongridError.message}`);
-            console.error(`TronGrid failed for ${operationName}, trying TronScan API:`, trongridError.message);
+            const result = await primaryOp();
+            return { ...result, source: primarySource };
+          } catch (primaryError) {
+            sources.push(`${primaryName}: ${primaryError.message}`);
+            console.error(`${primaryName} failed for ${operationName}, trying ${fallbackName} API:`, primaryError.message);
           }
         }
-        
-        // Try TronScan as fallback
-        if (operation.tronscan) {
+
+        // Try fallback API
+        if (fallbackOp) {
           try {
-            const result = await operation.tronscan();
-            return { ...result, source: 'tronscan_api' };
-          } catch (tronscanError) {
-            sources.push(`TronScan: ${tronscanError.message}`);
+            const result = await fallbackOp();
+            return { ...result, source: fallbackSource };
+          } catch (fallbackError) {
+            sources.push(`${fallbackName}: ${fallbackError.message}`);
             throw new Error(`All API sources failed for ${operationName}: ${sources.join(', ')}`);
           }
         }
-        
+
         throw new Error(`No fallback sources available for ${operationName}`);
       }
-      
+
       // Try local TronWeb node first (if available)
       try {
         const result = await operation.tronweb();
         return { ...result, source: 'tronweb_node' };
       } catch (nodeError) {
         sources.push(`TronWeb: ${nodeError.message}`);
-        console.error(`TronWeb failed for ${operationName}, trying TronGrid API:`, nodeError.message);
-        
+        console.error(`TronWeb failed for ${operationName}, trying ${primaryName} API:`, nodeError.message);
+
         // Mark node as unavailable after failure
         this.nodeAvailable = false;
-        
-        // Try TronGrid API
-        if (operation.trongrid) {
+
+        // Try primary API
+        if (primaryOp) {
           try {
-            const result = await operation.trongrid();
-            return { ...result, source: 'trongrid_api' };
-          } catch (trongridError) {
-            sources.push(`TronGrid: ${trongridError.message}`);
-            console.error(`TronGrid failed for ${operationName}, trying TronScan API:`, trongridError.message);
+            const result = await primaryOp();
+            return { ...result, source: primarySource };
+          } catch (primaryError) {
+            sources.push(`${primaryName}: ${primaryError.message}`);
+            console.error(`${primaryName} failed for ${operationName}, trying ${fallbackName} API:`, primaryError.message);
           }
         }
-        
-        // Try TronScan API as last resort
-        if (operation.tronscan) {
+
+        // Try fallback API as last resort
+        if (fallbackOp) {
           try {
-            const result = await operation.tronscan();
-            return { ...result, source: 'tronscan_api' };
-          } catch (tronscanError) {
-            sources.push(`TronScan: ${tronscanError.message}`);
+            const result = await fallbackOp();
+            return { ...result, source: fallbackSource };
+          } catch (fallbackError) {
+            sources.push(`${fallbackName}: ${fallbackError.message}`);
             throw new Error(`All sources failed for ${operationName}: ${sources.join(', ')}`);
           }
         }
-        
+
         throw nodeError;
       }
     } catch (error) {
