@@ -183,6 +183,32 @@ class TronMcpServer {
           },
         },
         {
+          name: 'get_transactions_by_address',
+          description: 'Get transactions for a TRON address with optional filtering for incoming/outgoing',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              address: {
+                type: 'string',
+                description: 'TRON address to query transactions for',
+              },
+              direction: {
+                type: 'string',
+                description: 'Filter direction: "incoming", "outgoing", or "all" (default: "all")',
+              },
+              limit: {
+                type: 'number',
+                description: 'Maximum number of transactions to return (default: 20, max: 50)',
+              },
+              start: {
+                type: 'number',
+                description: 'Pagination offset (default: 0)',
+              },
+            },
+            required: ['address'],
+          },
+        },
+        {
           name: 'get_block',
           description: 'Get block information with smart size management to prevent token overflow',
           inputSchema: {
@@ -630,6 +656,8 @@ class TronMcpServer {
             return await this.accountModule.sendTrx(args);
           case 'get_transaction':
             return await this.blockchainModule.getTransaction(args);
+          case 'get_transactions_by_address':
+            return await this.blockchainModule.getTransactionsByAddress(args);
           case 'get_block':
             return await this.blockchainModule.getBlock(args);
           case 'get_current_block_number':
@@ -1951,8 +1979,13 @@ class TronMcpServer {
 
   async trongridApiCall({ endpoint, method = 'POST', data = {} }) {
     try {
-      const tronGridUrl = process.env.FULL_NODE_URL || 'https://api.trongrid.io';
-      const url = `${tronGridUrl}${endpoint}`;
+      // Use dedicated TRONGRID_API_URL for /v1/ endpoints (self-hosted nodes don't support /v1/)
+      // Use FULL_NODE_URL for other endpoints like /wallet/* which work with self-hosted nodes
+      const isV1Endpoint = endpoint.startsWith('/v1/');
+      const baseUrl = isV1Endpoint
+        ? (process.env.TRONGRID_API_URL || 'https://api.trongrid.io')
+        : (process.env.FULL_NODE_URL || 'https://api.trongrid.io');
+      const url = `${baseUrl}${endpoint}`;
       
       const headers = {
         'Content-Type': 'application/json',

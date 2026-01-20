@@ -24,6 +24,8 @@ MCP server for TRON blockchain operations. Provides tools for balance checks, tr
 
 ## Environment
 - `.env` for configuration (copy from `.env.example`)
+- `FULL_NODE_URL` - TRON node URL for `/wallet/*` endpoints (can be self-hosted)
+- `TRONGRID_API_URL` - TronGrid API URL for `/v1/*` endpoints (must be TronGrid, self-hosted nodes don't support `/v1/`)
 - `TRONGRID_API_KEY` - recommended for higher rate limits
 - `TRONSCAN_API_KEY` - recommended for TronScan fallback (avoids 429 errors)
 - `PRIVATE_KEY` - only needed for sending transactions

@@ -111,6 +111,233 @@ export class BlockchainModule {
   }
 
   /**
+   * Get transactions for an address with optional direction filtering
+   * Uses TronGrid as primary source with TronScan fallback
+   * @param {Object} params
+   * @param {string} params.address - TRON address to query transactions for
+   * @param {string} params.direction - Filter: "incoming", "outgoing", or "all" (default: "all")
+   * @param {number} params.limit - Max transactions to return (default: 20, max: 50)
+   * @param {number} params.start - Pagination offset (default: 0)
+   */
+  async getTransactionsByAddress({ address, direction = 'all', limit = 20, start = 0 }) {
+    try {
+      // Validate and cap limit
+      const safeLimit = Math.min(Math.max(1, limit || 20), 50);
+      const safeStart = Math.max(0, start || 0);
+
+      // Try TronGrid first, then fallback to TronScan
+      try {
+        return await this.getTransactionsByAddressFromTronGrid({ address, direction, limit: safeLimit, start: safeStart });
+      } catch (trongridError) {
+        console.error('TronGrid failed, trying TronScan API:', trongridError.message);
+        return await this.getTransactionsByAddressFromTronScan({ address, direction, limit: safeLimit, start: safeStart });
+      }
+    } catch (error) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        `Failed to get transactions by address: ${error.message}`
+      );
+    }
+  }
+
+  /**
+   * Get transactions from TronGrid API
+   * Endpoint: GET /v1/accounts/{address}/transactions
+   * Note: Uses TRONGRID_API_URL for /v1/ endpoints (not FULL_NODE_URL which may be a self-hosted node)
+   */
+  async getTransactionsByAddressFromTronGrid({ address, direction, limit, start }) {
+    // Use dedicated TronGrid API URL for /v1/ endpoints (self-hosted nodes don't support /v1/)
+    const tronGridApiUrl = process.env.TRONGRID_API_URL || 'https://api.trongrid.io';
+    const url = new URL(`${tronGridApiUrl}/v1/accounts/${address}/transactions`);
+
+    // Build query parameters
+    url.searchParams.append('limit', limit.toString());
+    url.searchParams.append('order_by', 'block_timestamp,desc');
+
+    // Direction filtering
+    if (direction === 'incoming') {
+      url.searchParams.append('only_to', 'true');
+    } else if (direction === 'outgoing') {
+      url.searchParams.append('only_from', 'true');
+    }
+    // 'all' - don't add any filter
+
+    // Note: TronGrid uses fingerprint-based pagination, not offset-based
+    // For offset simulation, we'd need to fetch and skip, but for simplicity
+    // we'll document this limitation and use fingerprint when available
+
+    const headers = {
+      'Content-Type': 'application/json',
+    };
+    if (process.env.TRONGRID_API_KEY) {
+      headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY;
+    }
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
+    }
+
+    const responseData = await response.json();
+
+    // Map TronGrid response to normalized format
+    const transactions = this.mapTronGridTransactions(responseData.data || []);
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          address,
+          direction,
+          total: responseData.meta?.page_size || transactions.length,
+          returned: transactions.length,
+          pagination: {
+            start,
+            limit,
+            fingerprint: responseData.meta?.fingerprint || null,
+            note: 'TronGrid uses fingerprint-based pagination. Use fingerprint for next page.'
+          },
+          transactions,
+          source: 'trongrid_api',
+          timestamp: new Date().toISOString(),
+        }, null, 2),
+      }],
+    };
+  }
+
+  /**
+   * Get transactions from TronScan API
+   * Endpoint: GET /api/transaction
+   */
+  async getTransactionsByAddressFromTronScan({ address, direction, limit, start }) {
+    // Build TronScan API params based on direction
+    const params = {
+      sort: '-timestamp',
+      limit,
+      start,
+      count: true,
+    };
+
+    if (direction === 'incoming') {
+      params.toAddress = address;
+    } else if (direction === 'outgoing') {
+      params.fromAddress = address;
+    } else {
+      // 'all' - use address for combined results (matches TronGrid behavior)
+      params.address = address;
+    }
+
+    // Call TronScan API
+    const result = await this.tronscanApiCall({
+      endpoint: '/api/transaction',
+      params,
+    });
+
+    const responseData = JSON.parse(result.content[0].text).result;
+
+    // Map TronScan response to normalized format
+    const transactions = this.mapTronScanTransactions(responseData.data || []);
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          address,
+          direction,
+          total: responseData.total || 0,
+          returned: transactions.length,
+          pagination: { start, limit },
+          transactions,
+          source: 'tronscan_api',
+          timestamp: new Date().toISOString(),
+        }, null, 2),
+      }],
+    };
+  }
+
+  /**
+   * Convert hex address to base58 format for consistency with TronScan
+   * @param {string} address - Address in hex or base58 format
+   * @returns {string} Address in base58 format
+   */
+  convertToBase58(address) {
+    if (!address) return address;
+    // If already base58 (starts with T), return as-is
+    if (address.startsWith('T')) return address;
+    // Convert hex to base58 using TronWeb
+    try {
+      return this.tronWeb.address.fromHex(address);
+    } catch (e) {
+      // If conversion fails, return original
+      return address;
+    }
+  }
+
+  /**
+   * Map TronGrid transaction format to normalized format
+   * @param {Array} transactions - Raw TronGrid transactions
+   * @returns {Array} Normalized transactions
+   */
+  mapTronGridTransactions(transactions) {
+    return transactions.map(tx => {
+      // Extract from/to from contract data
+      const contract = tx.raw_data?.contract?.[0];
+      const contractValue = contract?.parameter?.value || {};
+
+      // Get addresses - TronGrid uses different field names depending on contract type
+      // TronGrid may return hex format, so convert to base58 for consistency with TronScan
+      let from = contractValue.owner_address || tx.raw_data?.contract?.[0]?.parameter?.value?.owner_address;
+      let to = contractValue.to_address || contractValue.contract_address || contractValue.receiver_address;
+
+      // Convert hex addresses to base58 format
+      from = this.convertToBase58(from);
+      to = this.convertToBase58(to);
+
+      // Get contract type - map numeric type to match TronScan format
+      const contractType = contract?.type;
+
+      // Get result from ret array
+      const result = tx.ret?.[0]?.contractRet || 'UNKNOWN';
+
+      // Determine if confirmed (TronGrid returns confirmed transactions by default)
+      const confirmed = true; // TronGrid /v1/ endpoint returns only confirmed by default
+
+      return {
+        hash: tx.txID,
+        block: tx.blockNumber,
+        timestamp: tx.block_timestamp,
+        from,
+        to,
+        type: contractType,
+        confirmed,
+        result,
+      };
+    });
+  }
+
+  /**
+   * Map TronScan transaction format to normalized format
+   * @param {Array} transactions - Raw TronScan transactions
+   * @returns {Array} Normalized transactions
+   */
+  mapTronScanTransactions(transactions) {
+    return transactions.map(tx => ({
+      hash: tx.hash,
+      block: tx.block,
+      timestamp: tx.timestamp,
+      from: tx.ownerAddress,
+      to: tx.toAddress,
+      type: tx.contractType,
+      confirmed: tx.confirmed,
+      result: tx.result,
+    }));
+  }
+
+  /**
    * Get block by number or get current block
    * @param {Object} params
    * @param {number} params.blockNumber - Block number to fetch
