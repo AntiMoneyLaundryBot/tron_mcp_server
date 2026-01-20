@@ -2013,11 +2013,16 @@ class TronMcpServer {
         url.searchParams.append(key, params[key]);
       });
       
+      const headers = {
+        'Content-Type': 'application/json',
+      };
+      if (process.env.TRONSCAN_API_KEY) {
+        headers['TRON-PRO-API-KEY'] = process.env.TRONSCAN_API_KEY;
+      }
+
       const response = await fetch(url.toString(), {
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers,
       });
       
       if (!response.ok) {

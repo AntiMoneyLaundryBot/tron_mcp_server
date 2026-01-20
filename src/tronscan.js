@@ -10,6 +10,8 @@ export class TronScanAPI {
   constructor() {
     this.baseURL = 'https://apilist.tronscanapi.com/api';
     this.cacheDir = path.join(__dirname, '..', 'cache');
+    // Support both new TRONSCAN_API_KEY and legacy API_KEYS
+    this.apiKey = process.env.TRONSCAN_API_KEY || null;
     this.apiKeys = process.env.API_KEYS ? process.env.API_KEYS.split(',') : [];
     this.currentKeyIndex = 0;
     this.ensureCacheDir();
@@ -24,6 +26,8 @@ export class TronScanAPI {
   }
 
   getApiKey() {
+    // Prefer single TRONSCAN_API_KEY over legacy API_KEYS rotation
+    if (this.apiKey) return this.apiKey;
     if (this.apiKeys.length === 0) return null;
     const key = this.apiKeys[this.currentKeyIndex];
     this.currentKeyIndex = (this.currentKeyIndex + 1) % this.apiKeys.length;
