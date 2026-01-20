@@ -209,6 +209,36 @@ class TronMcpServer {
           },
         },
         {
+          name: 'get_trc20_transfers_by_address',
+          description: 'Get TRC20 token transfers for a TRON address with optional contract and direction filtering',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              address: {
+                type: 'string',
+                description: 'TRON address to query TRC20 transfers for',
+              },
+              contract_address: {
+                type: 'string',
+                description: 'TRC20 contract address to filter (e.g., USDT: TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t)',
+              },
+              direction: {
+                type: 'string',
+                description: 'Filter direction: "incoming", "outgoing", or "all" (default: "all")',
+              },
+              limit: {
+                type: 'number',
+                description: 'Maximum number of transfers to return (default: 20, max: 50)',
+              },
+              start: {
+                type: 'number',
+                description: 'Pagination offset (default: 0)',
+              },
+            },
+            required: ['address'],
+          },
+        },
+        {
           name: 'get_block',
           description: 'Get block information with smart size management to prevent token overflow',
           inputSchema: {
@@ -658,6 +688,8 @@ class TronMcpServer {
             return await this.blockchainModule.getTransaction(args);
           case 'get_transactions_by_address':
             return await this.blockchainModule.getTransactionsByAddress(args);
+          case 'get_trc20_transfers_by_address':
+            return await this.blockchainModule.getTRC20TransfersByAddress(args);
           case 'get_block':
             return await this.blockchainModule.getBlock(args);
           case 'get_current_block_number':

@@ -17,6 +17,20 @@ export class BlockchainModule {
     this.trongridApiCall = trongridApiCall;
     this.tronscanApiCall = tronscanApiCall;
     this.tronScanAPI = tronScanAPI;
+
+    // Cache for TronGrid TRC20 pagination fingerprints
+    this.trc20FingerprintCache = new Map();
+  }
+
+  /**
+   * Generate cache key for TRC20 fingerprint caching
+   * @param {string} address - TRON address
+   * @param {string} contractAddress - TRC20 contract address (optional)
+   * @param {string} direction - Filter direction
+   * @returns {string} Cache key
+   */
+  getTRC20CacheKey(address, contractAddress, direction) {
+    return `${address}_${contractAddress || 'all'}_${direction}`;
   }
 
   /**
@@ -334,6 +348,221 @@ export class BlockchainModule {
       type: tx.contractType,
       confirmed: tx.confirmed,
       result: tx.result,
+    }));
+  }
+
+  /**
+   * Get TRC20 token transfers for an address with optional contract and direction filtering
+   * Uses TronGrid as primary source with TronScan fallback
+   * @param {Object} params
+   * @param {string} params.address - TRON address to query TRC20 transfers for
+   * @param {string} params.contract_address - TRC20 contract address to filter (optional)
+   * @param {string} params.direction - Filter: "incoming", "outgoing", or "all" (default: "all")
+   * @param {number} params.limit - Max transfers to return (default: 20, max: 50)
+   * @param {number} params.start - Pagination offset (default: 0)
+   */
+  async getTRC20TransfersByAddress({ address, contract_address, direction = 'all', limit = 20, start = 0 }) {
+    try {
+      // Validate and cap limit
+      const safeLimit = Math.min(Math.max(1, limit || 20), 50);
+      const safeStart = Math.max(0, start || 0);
+
+      // Try TronGrid first, then fallback to TronScan
+      try {
+        return await this.getTRC20TransfersFromTronGrid({ address, contract_address, direction, limit: safeLimit, start: safeStart });
+      } catch (trongridError) {
+        console.error('TronGrid failed for TRC20 transfers, trying TronScan API:', trongridError.message);
+        return await this.getTRC20TransfersFromTronScan({ address, contract_address, direction, limit: safeLimit, start: safeStart });
+      }
+    } catch (error) {
+      throw new McpError(
+        ErrorCode.InternalError,
+        `Failed to get TRC20 transfers by address: ${error.message}`
+      );
+    }
+  }
+
+  /**
+   * Get TRC20 transfers from TronGrid API
+   * Endpoint: GET /v1/accounts/{address}/transactions/trc20
+   * Note: Uses TRONGRID_API_URL for /v1/ endpoints (not FULL_NODE_URL which may be a self-hosted node)
+   */
+  async getTRC20TransfersFromTronGrid({ address, contract_address, direction, limit, start }) {
+    // Use dedicated TronGrid API URL for /v1/ endpoints (self-hosted nodes don't support /v1/)
+    const tronGridApiUrl = process.env.TRONGRID_API_URL || 'https://api.trongrid.io';
+    const url = new URL(`${tronGridApiUrl}/v1/accounts/${address}/transactions/trc20`);
+
+    // Build query parameters
+    url.searchParams.append('limit', limit.toString());
+    url.searchParams.append('order_by', 'block_timestamp,desc');
+
+    // Contract address filtering
+    if (contract_address) {
+      url.searchParams.append('contract_address', contract_address);
+    }
+
+    // Direction filtering
+    if (direction === 'incoming') {
+      url.searchParams.append('only_to', 'true');
+    } else if (direction === 'outgoing') {
+      url.searchParams.append('only_from', 'true');
+    }
+    // 'all' - don't add any filter
+
+    // Use cached fingerprint for pagination (if same query params, different page)
+    const cacheKey = this.getTRC20CacheKey(address, contract_address, direction);
+    const cachedFingerprint = this.trc20FingerprintCache.get(cacheKey);
+    if (cachedFingerprint && start > 0) {
+      url.searchParams.append('fingerprint', cachedFingerprint);
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+    };
+    if (process.env.TRONGRID_API_KEY) {
+      headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY;
+    }
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
+    }
+
+    const responseData = await response.json();
+
+    // Cache the new fingerprint for subsequent pagination
+    if (responseData.meta?.fingerprint) {
+      this.trc20FingerprintCache.set(cacheKey, responseData.meta.fingerprint);
+    }
+
+    // Map TronGrid response to normalized format
+    const transfers = this.mapTronGridTRC20Transfers(responseData.data || []);
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          address,
+          contract_address: contract_address || null,
+          direction,
+          total: responseData.meta?.page_size || transfers.length,
+          returned: transfers.length,
+          pagination: {
+            start,
+            limit,
+            fingerprint: responseData.meta?.fingerprint || null,
+            note: 'TronGrid uses fingerprint-based pagination. Use fingerprint for next page.'
+          },
+          transfers,
+          source: 'trongrid_api',
+          timestamp: new Date().toISOString(),
+        }, null, 2),
+      }],
+    };
+  }
+
+  /**
+   * Get TRC20 transfers from TronScan API
+   * Endpoint: GET /api/token_trc20/transfers
+   */
+  async getTRC20TransfersFromTronScan({ address, contract_address, direction, limit, start }) {
+    // Build TronScan API params based on direction
+    const params = {
+      sort: '-timestamp',
+      limit,
+      start,
+      count: true,
+    };
+
+    // Contract address filtering
+    if (contract_address) {
+      params.contract_address = contract_address;
+    }
+
+    // Direction filtering
+    if (direction === 'incoming') {
+      params.toAddress = address;
+    } else if (direction === 'outgoing') {
+      params.fromAddress = address;
+    } else {
+      // 'all' - use relatedAddress for combined results
+      params.relatedAddress = address;
+    }
+
+    // Call TronScan API
+    const result = await this.tronscanApiCall({
+      endpoint: '/api/token_trc20/transfers',
+      params,
+    });
+
+    const responseData = JSON.parse(result.content[0].text).result;
+
+    // Map TronScan response to normalized format
+    const transfers = this.mapTronScanTRC20Transfers(responseData.token_transfers || []);
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          address,
+          contract_address: contract_address || null,
+          direction,
+          total: responseData.total || 0,
+          returned: transfers.length,
+          pagination: { start, limit },
+          transfers,
+          source: 'tronscan_api',
+          timestamp: new Date().toISOString(),
+        }, null, 2),
+      }],
+    };
+  }
+
+  /**
+   * Map TronGrid TRC20 transfer format to normalized format
+   * @param {Array} transfers - Raw TronGrid TRC20 transfers
+   * @returns {Array} Normalized transfers
+   */
+  mapTronGridTRC20Transfers(transfers) {
+    return transfers.map(tx => ({
+      hash: tx.transaction_id,
+      block: tx.block_timestamp ? null : null, // TronGrid doesn't return block number directly
+      timestamp: tx.block_timestamp,
+      from: tx.from,
+      to: tx.to,
+      value: tx.value,
+      tokenSymbol: tx.token_info?.symbol || null,
+      tokenAddress: tx.token_info?.address || null,
+      tokenDecimals: tx.token_info?.decimals || null,
+      tokenName: tx.token_info?.name || null,
+      confirmed: true, // TronGrid /v1/ endpoint returns only confirmed by default
+      result: tx.type || 'Transfer',
+    }));
+  }
+
+  /**
+   * Map TronScan TRC20 transfer format to normalized format
+   * @param {Array} transfers - Raw TronScan TRC20 transfers
+   * @returns {Array} Normalized transfers
+   */
+  mapTronScanTRC20Transfers(transfers) {
+    return transfers.map(tx => ({
+      hash: tx.transaction_id,
+      block: tx.block || null,
+      timestamp: tx.block_ts,
+      from: tx.from_address,
+      to: tx.to_address,
+      value: tx.quant,
+      tokenSymbol: tx.tokenInfo?.tokenAbbr || null,
+      tokenAddress: tx.tokenInfo?.tokenId || tx.contract_address || null,
+      tokenDecimals: tx.tokenInfo?.tokenDecimal || null,
+      tokenName: tx.tokenInfo?.tokenName || null,
+      confirmed: tx.confirmed !== false, // Default to true if not specified
+      result: tx.finalResult || 'SUCCESS',
     }));
   }
 
