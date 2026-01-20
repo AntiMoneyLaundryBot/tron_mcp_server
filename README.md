@@ -467,6 +467,26 @@ PRIMARY_API=TRONSCAN
 
 This affects all functions with fallback support. The other API becomes the fallback.
 
+### API Rate Limiting
+The server implements automatic rate limiting to prevent 429 errors from external APIs:
+
+```env
+# Maximum API calls per second (default: 3)
+TRONGRID_API_RATE_LIMIT=3
+TRONSCAN_API_RATE_LIMIT=3
+```
+
+**How it works:**
+- **Proactive throttling**: Delays requests if rate limit would be exceeded
+- **Reactive cooldown**: After receiving a 429 error, blocks all calls for 30 seconds (or as specified by the API)
+- **Scope**: Only applies to external APIs (TronGrid, TronScan), not local TRON nodes
+
+**Benefits:**
+- ✅ Prevents hitting API rate limits
+- ✅ Automatic recovery from 429 errors
+- ✅ Configurable per-API limits
+- ✅ No impact on local node operations
+
 ### Multiple API Keys
 For load balancing across multiple TronGrid API keys:
 ```env

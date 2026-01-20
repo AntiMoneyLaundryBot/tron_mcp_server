@@ -9,7 +9,7 @@ import fs from 'fs/promises';
 import path from 'path';
 
 export class BlockchainModule {
-  constructor(tronWeb, trongridApiCall, tronscanApiCall, tronScanAPI) {
+  constructor(tronWeb, trongridApiCall, tronscanApiCall, tronScanAPI, trongridRateLimiter = null, tronscanRateLimiter = null) {
     if (!tronWeb) {
       throw new Error('BlockchainModule requires tronWeb instance');
     }
@@ -17,6 +17,8 @@ export class BlockchainModule {
     this.trongridApiCall = trongridApiCall;
     this.tronscanApiCall = tronscanApiCall;
     this.tronScanAPI = tronScanAPI;
+    this.trongridRateLimiter = trongridRateLimiter;
+    this.tronscanRateLimiter = tronscanRateLimiter;
 
     // Cache for TronGrid TRC20 pagination fingerprints
     this.trc20FingerprintCache = new Map();
@@ -199,6 +201,12 @@ export class BlockchainModule {
     // For offset simulation, we'd need to fetch and skip, but for simplicity
     // we'll document this limitation and use fingerprint when available
 
+    // Apply rate limiting for external TronGrid API
+    const isExternalApi = tronGridApiUrl.includes('trongrid.io') || tronGridApiUrl.includes('tronstack.io');
+    if (isExternalApi && this.trongridRateLimiter) {
+      await this.trongridRateLimiter.throttle();
+    }
+
     const headers = {
       'Content-Type': 'application/json',
     };
@@ -210,6 +218,13 @@ export class BlockchainModule {
       method: 'GET',
       headers,
     });
+
+    // Handle 429 rate limiting response
+    if (response.status === 429 && isExternalApi && this.trongridRateLimiter) {
+      const body = await response.text();
+      this.trongridRateLimiter.handle429(response, body);
+      // handle429 throws, so this line is never reached
+    }
 
     if (!response.ok) {
       throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
@@ -445,6 +460,12 @@ export class BlockchainModule {
       url.searchParams.append('fingerprint', cachedFingerprint);
     }
 
+    // Apply rate limiting for external TronGrid API
+    const isExternalApi = tronGridApiUrl.includes('trongrid.io') || tronGridApiUrl.includes('tronstack.io');
+    if (isExternalApi && this.trongridRateLimiter) {
+      await this.trongridRateLimiter.throttle();
+    }
+
     const headers = {
       'Content-Type': 'application/json',
     };
@@ -456,6 +477,13 @@ export class BlockchainModule {
       method: 'GET',
       headers,
     });
+
+    // Handle 429 rate limiting response
+    if (response.status === 429 && isExternalApi && this.trongridRateLimiter) {
+      const body = await response.text();
+      this.trongridRateLimiter.handle429(response, body);
+      // handle429 throws, so this line is never reached
+    }
 
     if (!response.ok) {
       throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
@@ -631,20 +659,32 @@ export class BlockchainModule {
           const tronGridUrl = 'https://api.trongrid.io';
           const endpoint = blockNumber ? `/wallet/getblockbynum` : `/wallet/getnowblock`;
           const body = blockNumber ? { num: blockNumber } : {};
-          
+
+          // Apply rate limiting for TronGrid API
+          if (this.trongridRateLimiter) {
+            await this.trongridRateLimiter.throttle();
+          }
+
           const response = await fetch(`${tronGridUrl}${endpoint}`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'TRON-PRO-API-KEY': process.env.API_TRONGRID || ''
+              'TRON-PRO-API-KEY': process.env.TRONGRID_API_KEY || ''
             },
             body: JSON.stringify(body)
           });
-          
+
+          // Handle 429 rate limiting response
+          if (response.status === 429 && this.trongridRateLimiter) {
+            const responseBody = await response.text();
+            this.trongridRateLimiter.handle429(response, responseBody);
+            // handle429 throws, so this line is never reached
+          }
+
           if (!response.ok) {
             throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
           }
-          
+
           block = await response.json();
           source = 'trongrid_api';
         } catch (trongridError) {
@@ -807,25 +847,39 @@ export class BlockchainModule {
         
         // Fallback to TronGrid API
         const tronGridUrl = process.env.FULL_NODE_URL || 'https://api.trongrid.io';
+
+        // Apply rate limiting for external TronGrid API
+        const isExternalApi = tronGridUrl.includes('trongrid.io') || tronGridUrl.includes('tronstack.io');
+        if (isExternalApi && this.trongridRateLimiter) {
+          await this.trongridRateLimiter.throttle();
+        }
+
         const headers = {
           'Content-Type': 'application/json',
         };
-        
+
         // Add API key if available
         if (process.env.TRONGRID_API_KEY) {
           headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY;
         }
-        
+
         const response = await fetch(`${tronGridUrl}/wallet/getnowblock`, {
           method: 'POST',
           headers,
           body: JSON.stringify({})
         });
-        
+
+        // Handle 429 rate limiting response
+        if (response.status === 429 && isExternalApi && this.trongridRateLimiter) {
+          const body = await response.text();
+          this.trongridRateLimiter.handle429(response, body);
+          // handle429 throws, so this line is never reached
+        }
+
         if (!response.ok) {
           throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
         }
-        
+
         const block = await response.json();
         const blockNumber = block.block_header?.raw_data?.number;
         

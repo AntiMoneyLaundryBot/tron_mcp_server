@@ -17,6 +17,7 @@ import { TronScanAPI } from './tronscan.js';
 import { PriceTracker } from './price-tracker.js';
 import { NetworkMonitor } from './network-monitor.js';
 import { EnergyEstimator } from './energy-estimator.js';
+import { RateLimiter } from './rate-limiter.js';
 
 import { MarketModule } from './modules/market/index.js';
 import { AccountModule } from './modules/account/index.js';
@@ -53,14 +54,35 @@ class TronMcpServer {
       
       this.tronScanAPI = new TronScanAPI();
       console.error('[TRON-MCP] TronScan API initialized');
-      
+
+      // Initialize rate limiters for external APIs
+      this.trongridRateLimiter = new RateLimiter(
+        'TronGrid',
+        parseInt(process.env.TRONGRID_API_RATE_LIMIT) || 3
+      );
+      this.tronscanRateLimiter = new RateLimiter(
+        'TronScan',
+        parseInt(process.env.TRONSCAN_API_RATE_LIMIT) || 3
+      );
+      console.error('[TRON-MCP] Rate limiters initialized');
+
+      // Pass rate limiter to TronScan API
+      this.tronScanAPI.setRateLimiter(this.tronscanRateLimiter);
+
       this.priceTracker = new PriceTracker();
       
       this.marketModule = new MarketModule(this.priceTracker);
       
       this.accountModule = new AccountModule(this.tronWeb, this.trongridApiCall.bind(this), this.tronscanApiCall.bind(this), this.executeWithFallback.bind(this));
       
-      this.blockchainModule = new BlockchainModule(this.tronWeb, this.trongridApiCall.bind(this), this.tronscanApiCall.bind(this), this.tronScanAPI);
+      this.blockchainModule = new BlockchainModule(
+        this.tronWeb,
+        this.trongridApiCall.bind(this),
+        this.tronscanApiCall.bind(this),
+        this.tronScanAPI,
+        this.trongridRateLimiter,
+        this.tronscanRateLimiter
+      );
       console.error('[TRON-MCP] Blockchain module initialized');
       console.error('[TRON-MCP] Account module initialized');
       console.error('[TRON-MCP] Market module initialized');
@@ -2033,33 +2055,46 @@ class TronMcpServer {
         ? (process.env.TRONGRID_API_URL || 'https://api.trongrid.io')
         : (process.env.FULL_NODE_URL || 'https://api.trongrid.io');
       const url = `${baseUrl}${endpoint}`;
-      
+
+      // Only apply rate limiting for external TronGrid API, not for local nodes
+      const isExternalApi = baseUrl.includes('trongrid.io') || baseUrl.includes('tronstack.io');
+      if (isExternalApi) {
+        await this.trongridRateLimiter.throttle();
+      }
+
       const headers = {
         'Content-Type': 'application/json',
       };
-      
+
       // Add API key if available
       if (process.env.TRONGRID_API_KEY) {
         headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY;
       }
-      
+
       const options = {
         method: method.toUpperCase(),
         headers,
       };
-      
+
       if (method.toUpperCase() === 'POST') {
         options.body = JSON.stringify(data);
       }
-      
+
       const response = await fetch(url, options);
-      
+
+      // Handle 429 rate limiting response
+      if (response.status === 429 && isExternalApi) {
+        const body = await response.text();
+        this.trongridRateLimiter.handle429(response, body);
+        // handle429 throws, so this line is never reached
+      }
+
       if (!response.ok) {
         throw new Error(`TronGrid API error: ${response.status} ${response.statusText}`);
       }
-      
+
       const result = await response.json();
-      
+
       return {
         content: [
           {
@@ -2087,12 +2122,15 @@ class TronMcpServer {
     try {
       const tronscanUrl = 'https://apilist.tronscanapi.com';
       const url = new URL(`${tronscanUrl}${endpoint}`);
-      
+
       // Add query parameters
       Object.keys(params).forEach(key => {
         url.searchParams.append(key, params[key]);
       });
-      
+
+      // Apply rate limiting for TronScan API
+      await this.tronscanRateLimiter.throttle();
+
       const headers = {
         'Content-Type': 'application/json',
       };
@@ -2104,13 +2142,20 @@ class TronMcpServer {
         method: 'GET',
         headers,
       });
-      
+
+      // Handle 429 rate limiting response
+      if (response.status === 429) {
+        const body = await response.text();
+        this.tronscanRateLimiter.handle429(response, body);
+        // handle429 throws, so this line is never reached
+      }
+
       if (!response.ok) {
         throw new Error(`TronScan API error: ${response.status} ${response.statusText}`);
       }
-      
+
       const result = await response.json();
-      
+
       return {
         content: [
           {
